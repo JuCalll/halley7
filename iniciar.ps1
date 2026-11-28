@@ -7,6 +7,11 @@ $cp = "trabajo/build-java" + $sep + "java/lib/*"
 $integrador = if ($env:OS -eq "Windows_NT") { "../bin/integrador.exe" } else { "../bin/integrador" }
 New-Item -ItemType Directory -Force -Path bin, trabajo, logs | Out-Null
 
+# Si otro programa ya usa el puerto 8080, el servidor no podria arrancar
+if (Get-NetTCPConnection -LocalPort 8080 -State Listen -ErrorAction SilentlyContinue) {
+  throw "El puerto 8080 esta ocupado por otro programa: cierrelo y vuelva a intentar"
+}
+
 Write-Host "1/4 Compilando el integrador (Haskell)"
 Push-Location haskell
 ghc -O -outputdir ../trabajo/build-haskell -o $integrador Main.hs *> ../logs/haskell.log
@@ -30,8 +35,14 @@ Write-Host "4/4 Levantando el servidor y el simulador"
 $servidor = Start-Process -FilePath java -ArgumentList "-cp", "`"$cp`"", "halley.Servidor", "--raiz", "." `
   -RedirectStandardOutput logs/servidor.log -RedirectStandardError logs/servidor.err -NoNewWindow -PassThru
 $listo = $false
+$espera = 0
 while (-not $listo) {
   Start-Sleep -Seconds 1
+  $espera++
+  if ($servidor.HasExited -or $espera -gt 90) {
+    Stop-Process -Id $servidor.Id -ErrorAction SilentlyContinue
+    throw "El servidor no respondio en 90 s: revise logs/servidor.err"
+  }
   try { Invoke-RestMethod -Uri http://localhost:8080/api/estado | Out-Null; $listo = $true } catch { $listo = $false }
 }
 $simulador = Start-Process -FilePath java -ArgumentList "-cp", "`"$cp`"", "halley.simulador.Simulador", "--velocidad", "$Velocidad" `
