@@ -65,7 +65,7 @@ public class Api {
             } else if (metodo.equals("GET") && ruta.equals("/api/referencia")) {
                 enviar(ex, 200, referencia());
             } else if (metodo.equals("GET") && ruta.equals("/api/linea")) {
-                enviar(ex, 200, linea(q.getOrDefault("modo", "original"), q.get("version")));
+                enviar(ex, 200, linea(modo(q), q.get("version")));
             } else if (metodo.equals("GET") && ruta.equals("/api/novedades")) {
                 enviar(ex, 200, novedades(Long.parseLong(q.getOrDefault("desde", "0"))));
             } else if (metodo.equals("POST") && ruta.equals("/api/vivo")) {
@@ -73,7 +73,7 @@ public class Api {
             } else if (metodo.equals("POST") && ruta.equals("/api/consultas")) {
                 JsonObject c = cuerpo(ex);
                 enviar(ex, 200, consultas.preguntar(texto(c, "investigador"), texto(c, "tipo"),
-                        c.has("parametros") ? c.getAsJsonObject("parametros") : new JsonObject(), texto(c, "modo")));
+                        parametrosDe(c), texto(c, "modo")));
             } else if (metodo.equals("GET") && ruta.equals("/api/consultas")) {
                 enviar(ex, 200, almacen.consultas());
             } else if (metodo.equals("GET") && ruta.matches("/api/consultas/\\d+/reconstruccion")) {
@@ -86,7 +86,7 @@ public class Api {
             } else if (metodo.equals("GET") && ruta.equals("/api/custodia")) {
                 enviar(ex, 200, almacen.verificarCustodia());
             } else if (metodo.equals("GET") && ruta.equals("/api/informe")) {
-                enviar(ex, 200, informe(q.getOrDefault("modo", "original")));
+                enviar(ex, 200, informe(modo(q)));
             } else {
                 enviar(ex, 404, error("Ruta desconocida: " + metodo + " " + ruta));
             }
@@ -186,6 +186,10 @@ public class Api {
             enviar(ex, 400, error("Para descartar hay que indicar el registro."));
             return;
         }
+        if (registro != null && (registro < 1 || registro > almacen.ultimoRegistro())) {
+            enviar(ex, 400, error("No existe el registro " + registro + " en la evidencia."));
+            return;
+        }
         long id = almacen.agregarCorreccion(agencia, tipo, fuente, texto(c, "dispositivo"), segundos, registro, motivo);
         JsonObject o = new JsonObject();
         o.addProperty("correccion", id);
@@ -218,11 +222,30 @@ public class Api {
 
     private static JsonObject cuerpo(HttpExchange ex) throws IOException {
         String texto = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-        JsonElement e = JsonParser.parseString(texto.isBlank() ? "{}" : texto);
+        JsonElement e;
+        try {
+            e = JsonParser.parseString(texto.isBlank() ? "{}" : texto);
+        } catch (com.google.gson.JsonParseException malo) {
+            throw new IllegalArgumentException("El cuerpo no es JSON valido.");
+        }
         if (!e.isJsonObject()) {
             throw new IllegalArgumentException("El cuerpo debe ser un objeto JSON.");
         }
         return e.getAsJsonObject();
+    }
+
+    private static String modo(Map<String, String> q) {
+        return "corregida".equals(q.get("modo")) ? "corregida" : "original";
+    }
+
+    private static JsonObject parametrosDe(JsonObject c) {
+        if (!c.has("parametros") || c.get("parametros").isJsonNull()) {
+            return new JsonObject();
+        }
+        if (!c.get("parametros").isJsonObject()) {
+            throw new IllegalArgumentException("'parametros' debe ser un objeto JSON, por ejemplo {\"persona\":\"valcarcel\",\"hora\":\"01:30\"}.");
+        }
+        return c.getAsJsonObject("parametros");
     }
 
     private static String texto(JsonObject o, String clave) {

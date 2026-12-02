@@ -3,8 +3,8 @@ temperatura|2254789800,T-ALM,-7.6
 temperatura|2254789800,T-EXT,-39.4
 presencia|02.30;COM;1
 presencia|02.30;DOR;1
-presencia|02.30;LAB-A;2
-presencia|02.30;LAB-B;0
+presencia|02.30;LAB-A;0
+presencia|02.30;LAB-B;1
 presencia|02.30;GEN;0
 presencia|02.30;RAD;2
 presencia|02.30;ALM;0

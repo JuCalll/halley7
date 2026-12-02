@@ -123,10 +123,21 @@ excluida_por_presencia(P, M, T, Ev) :-
     seguros_en(M, Tp, Seguros),
     length(Seguros, N),
     \+ memberchk(P, Seguros),
-    (   Tp =< T
+    (   Tp =:= T
+    ->  true                          % la lectura es de ese mismo instante: nadie alcanzo a entrar
+    ;   Tp < T
     ->  sin_entrada(M, Tp, T, P)
     ;   sin_salida(M, T, Tp, P)
     ).
+% Si en ese instante los sensores cuentan a todas las personas dentro, nadie estaba afuera
+excluida_por_presencia(_, 'EXT', T, Ev) :-
+    presencia(Ev, T, 'COM', _),
+    todos_dentro(T).
+
+todos_dentro(T) :-
+    findall(N, presencia(_, T, _, N), Ns), sum_list(Ns, Dentro),
+    aggregate_all(count, persona(_, _, _), Total),
+    Dentro >= Total.
 
 % Donde pudo estar una persona
 
@@ -165,7 +176,8 @@ evidencia_lugar(P, T, Evidencia) :-
 
 como_evidencia(Pares, Evidencia) :-
     list_to_set(Pares, Unicos),
-    findall(_{id: Id, nota: Nota}, member(Id-Nota, Unicos), Evidencia).
+    findall(_{id: Id, nota: Nota}, member(Id-Nota, Unicos), Todas),
+    sin_repetir(Todas, Evidencia).
 
 evidencia_lugar_una(P, T, Ev-Nota) :-
     ancla_anterior(P, T, Ev, Ta, M),
@@ -321,12 +333,22 @@ resolver([recorrido, Quien, Origen, Destino, TA, MinA], R) :-
     (   \+ modulo(Origen) -> modulo_desconocido(recorrido, Origen, R)
     ;   \+ modulo(Destino) -> modulo_desconocido(recorrido, Destino, R)
     ;   Quien \== cualquiera, \+ persona(Quien, _, _) -> persona_desconocida(recorrido, Quien, R)
-    ;   ruta_mas_corta(Quien, Origen, Destino, T, Ruta, Puertas)
+    ;   ruta_mas_corta(propia, Quien, Origen, Destino, T, Ruta, Puertas)
     ->  length(Puertas, Pasillos),
         segundos_por_pasillo(S), Necesarios is Pasillos * S / 60,
         ( Necesarios =< Minutos -> Estado = si ; Estado = no ),
         evidencia_recorrido(T, Puertas, Ev),
         resumen_recorrido(Estado, Quien, Ruta, Necesarios, Minutos, T, Resumen),
+        R = _{pregunta: recorrido, estado: Estado, resumen: Resumen, ruta: Ruta, minutos: Necesarios, evidencia: Ev}
+    ;   ruta_mas_corta(perdidas, Quien, Origen, Destino, T, Ruta, Puertas)
+    ->  % Sin sus tarjetas no hay ruta, pero una tarjeta perdida pudo estar en sus manos: no se puede afirmar "no"
+        length(Puertas, Pasillos),
+        segundos_por_pasillo(S), Necesarios is Pasillos * S / 60,
+        ( Necesarios =< Minutos -> Estado = posible ; Estado = no ),
+        tarjetas_perdidas_en_ruta(Quien, Ruta, Puertas, T, Tarjetas, EvP),
+        evidencia_recorrido(T, Puertas, EvC),
+        append(EvP, EvC, Ev),
+        resumen_recorrido_perdidas(Estado, Quien, Ruta, Tarjetas, Necesarios, Minutos, T, Resumen),
         R = _{pregunta: recorrido, estado: Estado, resumen: Resumen, ruta: Ruta, minutos: Necesarios, evidencia: Ev}
     ;   hora(T, H), nombre(Quien, N),
         (   titular(Tarjeta, Quien), perdida_antes(Tarjeta, T, EvP)
@@ -345,24 +367,58 @@ puede_cruzar(Persona, A, B, P, T) :-
     conecta(A, B, P), puerta(P, _, _, con_lector),
     titular(Tarjeta, Persona), confiable(Tarjeta, T), acceso(Tarjeta, P).
 
-ruta_mas_corta(Quien, Origen, Destino, T, Ruta, Puertas) :-
+% Cruce = propia (sus tarjetas y puertas abiertas) o perdidas (ademas, cualquier tarjeta reportada perdida)
+cruzar(propia, Quien, A, B, P, T) :-
+    puede_cruzar(Quien, A, B, P, T).
+cruzar(perdidas, Quien, A, B, P, T) :-
+    puede_cruzar(Quien, A, B, P, T).
+cruzar(perdidas, _, A, B, P, T) :-
+    abre_tarjeta_perdida(A, B, P, T, _, _).
+
+abre_tarjeta_perdida(A, B, P, T, Tarjeta, Ev) :-
+    conecta(A, B, P), puerta(P, _, _, con_lector),
+    acceso(Tarjeta, P), perdida_antes(Tarjeta, T, Ev).
+
+ruta_mas_corta(Cruce, Quien, Origen, Destino, T, Ruta, Puertas) :-
     between(0, 8, Limite),
-    ruta(Quien, Origen, Destino, T, Limite, [Origen], Ruta, Puertas),
+    ruta(Cruce, Quien, Origen, Destino, T, Limite, [Origen], Ruta, Puertas),
     !.
 
-ruta(_, D, D, _, _, Visitados, Ruta, []) :-
+ruta(_, _, D, D, _, _, Visitados, Ruta, []) :-
     reverse(Visitados, Ruta).
-ruta(Quien, A, D, T, N, Visitados, Ruta, [P|Ps]) :-
+ruta(Cruce, Quien, A, D, T, N, Visitados, Ruta, [P|Ps]) :-
     A \== D, N > 0,
-    puede_cruzar(Quien, A, B, P, T),
+    cruzar(Cruce, Quien, A, B, P, T),
     \+ memberchk(B, Visitados),
     N1 is N - 1,
-    ruta(Quien, B, D, T, N1, [B|Visitados], Ruta, Ps).
+    ruta(Cruce, Quien, B, D, T, N1, [B|Visitados], Ruta, Ps).
+
+% Tarjetas perdidas que hacen falta en los tramos que la persona no podia cruzar por si misma
+tarjetas_perdidas_en_ruta(Quien, Ruta, Puertas, T, Tarjetas, Evidencia) :-
+    findall(Tj-Ev, ( nth1(I, Puertas, P), nth1(I, Ruta, A), I1 is I + 1, nth1(I1, Ruta, B),
+                     \+ puede_cruzar(Quien, A, B, P, T),
+                     abre_tarjeta_perdida(A, B, P, T, Tj, Ev) ), L),
+    sort(L, Pares),
+    findall(Tj, member(Tj-_, Pares), Tarjetas0), sort(Tarjetas0, Tarjetas),
+    findall(_{id: Ev, nota: Nota},
+            ( member(Tj-Ev, Pares), format(string(Nota), "la tarjeta ~w estaba reportada como perdida: pudo usarla cualquiera", [Tj]) ),
+            Evidencia).
 
 evidencia_recorrido(T, Puertas, Ev) :-
     findall(_{id: E, nota: "corte de energia: las puertas internas estaban desbloqueadas"},
             ( corte_entre(T, T, E), member(P, Puertas), interna(P), puerta(P, _, _, con_lector) ), L),
-    list_to_set(L, Ev).
+    sin_repetir(L, Ev).
+
+resumen_recorrido_perdidas(Estado, Quien, Ruta, Tarjetas, Necesarios, Minutos, T, S) :-
+    nombre(Quien, N), hora(T, H),
+    atomic_list_concat(Ruta, ' -> ', TR),
+    atomic_list_concat(Tarjetas, ', ', TT),
+    (   Estado == posible
+    ->  format(string(S), "Con sus propias tarjetas, ~w no podia llegar a las ~w. Solo si llevaba la tarjeta perdida ~w, que pudo usar cualquiera, podia hacer ~w en ~w minutos (limite: ~w). La evidencia no permite saber si la llevaba.",
+               [N, H, TT, TR, Necesarios, Minutos])
+    ;   format(string(S), "No. A las ~w, ~w no tenia ruta con sus tarjetas; aun con la tarjeta perdida ~w, la ruta mas corta es ~w y toma ~w minutos (limite: ~w).",
+               [H, N, TT, TR, Necesarios, Minutos])
+    ).
 
 resumen_recorrido(Estado, Quien, Ruta, Necesarios, Minutos, T, S) :-
     nombre(Quien, N), hora(T, H),
@@ -381,22 +437,25 @@ resolver([exterior, T1A, T2A], R) :-
     findall(_{id: Ev, nota: Nota}, fuera_de_modulos(T1, T2, Ev, Nota), Conteos),
     findall(E, ( member(A, Aperturas), member(E, A.evidencia) ), EvA),
     append([EvA, Testimonios, Conteos], Ev0),
-    list_to_set(Ev0, Evidencia),
+    sin_repetir(Ev0, Evidencia),
     ( Aperturas == [] -> Estado = sin_indicios ; Estado = abierta_probable ),
     resumen_exterior(Aperturas, Conteos, Resumen),
     R = _{pregunta: exterior, estado: Estado, resumen: Resumen, aperturas: Aperturas, evidencia: Evidencia}.
 
-apertura(T1, T2, _{desde: Ha, hasta: Hb, caida: Caida, personas: Personas, evidencia: Ev}) :-
+apertura(T1, T2, _{desde: Ha, hasta: Hb, caida: Caida, personas: Personas, p8: PasosP8, evidencia: Ev}) :-
     temperatura(EvA, Ta, 'ALM', Ca),
     siguiente_temperatura(Ta, EvB, Tb, Cb),
-    Ta >= T1, Tb =< T2,
+    Ta < T2, Tb > T1,                 % la caida se cruza con el intervalo preguntado
     caida_minima(Min), Caida is Ca - Cb, Caida >= Min,
     hora(Ta, Ha), hora(Tb, Hb),
     muestras(Ta, Tb, Ts),
     findall(N, ( persona(P, N, _), member(T, Ts), pudo_estar(P, 'ALM', T) ), Ns0),
     sort(Ns0, Personas),
     findall(_{id: E, nota: "corte de energia: P8 no registra y tiene palanca"}, corte_entre(Ta, Tb, E), EvC),
-    append([[_{id: EvA, nota: "temperatura del almacen antes"}, _{id: EvB, nota: "temperatura del almacen despues"}], EvC], Ev).
+    exterior(P8),
+    findall(E, ( paso(E, Tp, _, _, P8, _, _, ok), Tp >= Ta, Tp =< Tb ), PasosP8),
+    findall(_{id: E, nota: "paso registrado por la puerta exterior"}, member(E, PasosP8), EvP),
+    append([[_{id: EvA, nota: "temperatura del almacen antes"}, _{id: EvB, nota: "temperatura del almacen despues"}], EvC, EvP], Ev).
 
 siguiente_temperatura(Ta, EvB, Tb, Cb) :-
     findall(Tx-(E-C), ( temperatura(E, Tx, 'ALM', C), Tx > Ta ), L),
@@ -415,8 +474,13 @@ resumen_exterior([A|As], Conteos, S) :-
     length([A|As], N),
     lista_texto(A.personas, TP),
     ( Conteos = [C|_] -> format(string(Extra), " Ademas, ~w.", [C.nota]) ; Extra = "" ),
-    format(string(S), "Hay ~w intervalo(s) con caida brusca de temperatura en el almacen. El primero, de ~w a ~w (bajo ~1f grados), sin registro de tarjeta en P8. Pudieron estar en el almacen: ~w.~w",
-           [N, A.desde, A.hasta, A.caida, TP, Extra]).
+    (   A.p8 == []
+    ->  RegistroP8 = "sin registro de tarjeta en la puerta exterior"
+    ;   atomic_list_concat(A.p8, ', ', Ids),
+        format(string(RegistroP8), "con paso registrado en la puerta exterior (~w)", [Ids])
+    ),
+    format(string(S), "Hay ~w intervalo(s) con caida brusca de temperatura en el almacen. El primero, de ~w a ~w (bajo ~1f grados), ~w. Pudieron estar en el almacen: ~w.~w",
+           [N, A.desde, A.hasta, A.caida, RegistroP8, TP, Extra]).
 
 % Preguntas no reconocidas y datos desconocidos (siempre hay una respuesta)
 
@@ -437,9 +501,25 @@ responder(Pregunta, R) :- once(resolver(Pregunta, R)).
 
 % Utilidades
 
+% La hora sola si es del 14/06/2041 (el dia del caso); si no, tambien el dia
 hora(T, Texto) :-
     stamp_date_time(T, D, 'UTC'),
-    format_time(string(Texto), '%H:%M:%S', D).
+    date_time_value(date, D, Fecha),
+    (   Fecha == date(2041, 6, 14) -> Formato = '%H:%M:%S' ; Formato = '%d/%m %H:%M:%S' ),
+    format_time(string(Texto), Formato, D).
+
+% Quita la evidencia repetida (mismo id), conservando la primera nota
+sin_repetir(Evidencia, Unica) :-
+    sin_repetir(Evidencia, [], Unica).
+
+sin_repetir([], _, []).
+sin_repetir([E|Es], Vistos, Unica) :-
+    get_dict(id, E, Id),
+    (   memberchk(Id, Vistos)
+    ->  Unica = Resto
+    ;   Unica = [E|Resto]
+    ),
+    sin_repetir(Es, [Id|Vistos], Resto).
 
 lista_texto([], "nadie") :- !.
 lista_texto(L, T) :- atomic_list_concat(L, ', ', A), atom_string(A, T).
