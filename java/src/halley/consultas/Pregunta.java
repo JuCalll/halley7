@@ -70,12 +70,22 @@ public record Pregunta(String tipo, List<String> argumentos, JsonObject parametr
     }
 
     private static String palabra(JsonObject p, String clave, JsonObject usados) throws Invalida {
-        String v = texto(p, clave);
+        String v = normalizar(clave, texto(p, clave));
         if (!SEGURO.matcher(v).matches()) {
             throw new Invalida("El dato '" + clave + "' tiene caracteres no permitidos: " + v);
         }
         usados.addProperty(clave, v);
         return v;
+    }
+
+    // Los hechos usan personas en minuscula (valcarcel) y modulos y tarjetas en mayuscula (LAB-B, LP-04)
+    private static String normalizar(String clave, String v) {
+        return switch (clave) {
+            case "persona" -> java.text.Normalizer.normalize(v, java.text.Normalizer.Form.NFD)
+                    .replaceAll("\\p{M}", "").toLowerCase(java.util.Locale.ROOT);
+            case "modulo", "origen", "destino", "tarjeta" -> v.toUpperCase(java.util.Locale.ROOT).replace('_', '-');
+            default -> v;
+        };
     }
 
     private static String entero(JsonObject p, String clave, JsonObject usados) throws Invalida {

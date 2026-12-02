@@ -221,7 +221,7 @@ conservó como `pruebas/prolog.sh` y se restauró la del sistema completo. Las d
 los PR #4 y #10 se registraron en la bitácora el 28/11, con la fecha real y la referencia al PR de
 origen.
 
-<!-- Inserte aquí la captura del grafo de ramas: GitHub → Insights → Network. -->
+*Figura 2. Grafo de ramas en GitHub después del release (GitHub → Insights → Network): cada `feature/*` sale de `develop` y vuelve por un PR; `release/1.0.0` llega a `main` y `main` vuelve a `develop`.*
 
 ## 8. Uso de inteligencia artificial
 

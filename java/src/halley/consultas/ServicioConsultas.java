@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 public class ServicioConsultas {
 
@@ -25,6 +26,12 @@ public class ServicioConsultas {
     private final Publicador publicador;
     private final Razonador razonador;
     private final Map<String, CompletableFuture<JsonObject>> respuestas = new ConcurrentHashMap<>();
+    // Preguntas que se estan respondiendo ahora mismo, sin importar la version: quien llega mientras
+    // tanto recibe la misma version y la misma respuesta, aunque en ese instante se publique otra version
+    private final Map<String, CompletableFuture<Respondida>> enCurso = new ConcurrentHashMap<>();
+
+    private record Respondida(Version version, JsonObject respuesta) {
+    }
 
     public ServicioConsultas(Almacen almacen, Publicador publicador, Razonador razonador) {
         this.almacen = almacen;
@@ -44,13 +51,11 @@ public class ServicioConsultas {
         try {
             Pregunta p = Pregunta.desde(tipo, parametros == null ? new JsonObject() : parametros);
             usados = p.parametros();
-            String clave = v.id() + "|" + m + "|" + String.join(" ", p.argumentos());
-            CompletableFuture<JsonObject> futura = respuestas.computeIfAbsent(clave,
-                    k -> CompletableFuture.supplyAsync(() -> razonar(v, m, p)));
-            respuesta = futura.join();
-            if ("sin_respuesta".equals(estadoDe(respuesta))) {
-                respuestas.remove(clave, futura);
-            }
+            String pregunta = m + "|" + String.join(" ", p.argumentos());
+            Version vigente = v;
+            Respondida r = compartir(enCurso, pregunta, () -> responderEn(vigente, m, p));
+            v = r.version();
+            respuesta = r.respuesta();
         } catch (Pregunta.Invalida e) {
             usados = parametros == null ? new JsonObject() : parametros;
             respuesta = aviso("no_reconocida", e.getMessage());
@@ -65,6 +70,46 @@ public class ServicioConsultas {
         o.add("parametros", usados);
         o.add("respuesta", respuesta);
         return o;
+    }
+
+    // Una respuesta por version, modo y pregunta: Prolog se ejecuta una sola vez para cada combinacion
+    private Respondida responderEn(Version v, String modo, Pregunta p) {
+        String clave = v.id() + "|" + modo + "|" + String.join(" ", p.argumentos());
+        CompletableFuture<JsonObject> nueva = new CompletableFuture<>();
+        CompletableFuture<JsonObject> futura = respuestas.putIfAbsent(clave, nueva);
+        if (futura == null) {
+            futura = nueva;
+            completar(nueva, () -> razonar(v, modo, p));
+        }
+        JsonObject respuesta = futura.join();
+        if ("sin_respuesta".equals(estadoDe(respuesta))) {
+            respuestas.remove(clave, futura);
+        }
+        return new Respondida(v, respuesta);
+    }
+
+    // El primero que llega calcula en su propio hilo; los que llegan mientras tanto esperan el mismo resultado
+    private static Respondida compartir(Map<String, CompletableFuture<Respondida>> mapa, String clave,
+                                        Supplier<Respondida> calculo) {
+        CompletableFuture<Respondida> nueva = new CompletableFuture<>();
+        CompletableFuture<Respondida> futura = mapa.putIfAbsent(clave, nueva);
+        if (futura == null) {
+            futura = nueva;
+            try {
+                completar(nueva, calculo);
+            } finally {
+                mapa.remove(clave, nueva);
+            }
+        }
+        return futura.join();
+    }
+
+    private static <T> void completar(CompletableFuture<T> futura, Supplier<T> calculo) {
+        try {
+            futura.complete(calculo.get());
+        } catch (RuntimeException e) {
+            futura.completeExceptionally(e);
+        }
     }
 
     private JsonObject razonar(Version v, String modo, Pregunta p) {
