@@ -363,7 +363,11 @@ update msg model =
                         ++ evidencia
                         ++ ") afecta tu pregunta #"
                         ++ String.fromInt idAnterior
-                        ++ ". "
+                        ++ ", que se volvio a consultar como #"
+                        ++ String.fromInt nueva.id
+                        ++ " (version "
+                        ++ String.fromInt nueva.version
+                        ++ "). "
                         ++ (if cambio then
                                 "La respuesta CAMBIO: " ++ nueva.respuesta.resumen
 
